@@ -1,0 +1,8 @@
+# torch itself comes from the cluster module / your own CUDA build (>= 2.2).
+# transformers is pinned: model/moe_block.py replaces the HF sparse MoE block and
+# relies on its 4.48 layout (experts as an nn.ModuleList with gate/top_k attributes).
+transformers==4.48.0
+pyyaml
+numpy
+nvidia-ml-py   # provides pynvml; optional, enables nvml.csv
+pytest

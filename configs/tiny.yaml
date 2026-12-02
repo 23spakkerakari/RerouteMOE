@@ -1,0 +1,19 @@
+# CPU smoke test: random 8-expert model, 4 logical GPUs (all mapped to the CPU
+# when CUDA is absent). Checks the pipeline end to end; the timings mean nothing.
+model:
+  name: tiny-random
+placement:
+  num_gpus: 4
+workload:
+  batch_size: 4
+  num_batches: 4
+  warmup_batches: 1
+  prompt_tokens: 32
+  max_new_tokens: 8
+scenarios:
+  - {name: healthy, policy: naive}
+  - {name: naive, policy: naive, fail_gpus: [1]}
+  - {name: load_aware, policy: load_aware, fail_gpus: [1]}
+  - {name: midrun_load_aware, policy: load_aware, fail_gpus: [1], fail_at_batch: 2}
+output:
+  dir: results

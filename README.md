@@ -1,0 +1,72 @@
+# RerouteMOE
+
+Inference-time cost of losing MoE experts, measured on a multi-GPU node
+(Perlmutter). Motivated by Huawei's ReviveMoE (arXiv 2602.21140), whose last
+fallback is to tolerate expert loss and let tokens go to other experts.
+
+Experts of a Hugging Face MoE model (Qwen1.5-MoE, Mixtral) are spread over the
+node's GPUs. A GPU "fails" (its experts become unavailable) and two rerouting
+policies are compared:
+
+| policy | behaviour |
+| --- | --- |
+| `naive` | mask failed experts, take the router's top-k among survivors, on whichever GPU they live |
+| `load_aware` | keep each token's surviving original experts; re-pick only displaced slots by router logit minus a penalty on the hosting GPU's monitored load (traffic + compute), excluding GPUs that are already hot |
+
+Failures are simulated in the router: the GPU itself keeps running, its experts
+simply stop receiving tokens. The backbone (attention, router, shared expert)
+lives on `backbone_gpu` and is never failed.
+
+## Layout
+
+```
+model/    runtime.py (placement, failure state)  monitor.py (per-GPU traffic/compute, NVML)
+          policies.py (naive / load_aware)       moe_block.py (multi-GPU MoE block)  loader.py
+bench/    engine.py (timed greedy decoding)  workload.py (request batches)  metrics.py
+configs/  tiny.yaml (CPU smoke test)  qwen_moe.yaml  mixtral.yaml
+scripts/  setup_perlmutter.sh  perlmutter.sbatch  gpu_test.py
+run_experiment.py
+```
+
+## Run
+
+Local smoke test (CPU, random tiny model, timings are meaningless):
+
+```
+pip install -r requirements.txt
+python -m pytest tests -q
+python run_experiment.py --config configs/tiny.yaml --name smoke
+```
+
+Perlmutter:
+
+```
+bash scripts/setup_perlmutter.sh                 # once, on a login node
+mkdir -p logs
+sbatch -A <your_account> scripts/perlmutter.sbatch configs/qwen_moe.yaml
+```
+
+## Output
+
+`results/<name>/summary.json` (per scenario), `batches.csv` (per batch, for
+time series around a mid-run failure) and `nvml.csv` (GPU util/memory/power).
+
+| metric | meaning |
+| --- | --- |
+| TTFT | request start to first output token (prefill + one token) |
+| TPOT | mean gap between output tokens of a request |
+| ITL | every individual inter-token gap (pooled for percentiles) |
+| latency | request start to last token |
+| throughput | output tokens (and requests) per second of wall time |
+| traffic / compute imbalance | max / mean over surviving GPUs of token assignments / expert execution time; 1.0 is even |
+| rerouted | fraction of (token, expert) assignments that went to a replacement expert |
+| token match | fraction of generated tokens identical to the failure-free run |
+
+Requests are served in closed-loop batches: each batch is decoded greedily for
+exactly `max_new_tokens` tokens, so every scenario does the same amount of work
+and all requests in a batch share one TTFT.
+
+Scenarios are defined in the config: `policy`, `fail_gpus` and/or
+`fail_experts`, optional `fail_at_batch` (inject the failure before that
+measured batch instead of from the start) and optional per-scenario `routing`
+overrides for sweeps (e.g. `routing: {lam: 2.0}`).

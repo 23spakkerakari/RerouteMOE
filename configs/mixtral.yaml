@@ -1,0 +1,27 @@
+# Mixtral-8x7B: 8 experts per layer, top-2. ~93 GB in bfloat16: ~11.3 GB per
+# expert (all layers) + ~5 GB backbone, so 2 experts per 40 GB A100 fits.
+# Losing one GPU removes 2 of 8 experts, a much harsher failure than on Qwen-MoE.
+# The model is gated on the Hugging Face Hub: accept the licence and log in first.
+model:
+  name: mistralai/Mixtral-8x7B-Instruct-v0.1
+  dtype: bfloat16
+
+placement:
+  num_gpus: 4
+  backbone_gpu: 0
+  strategy: contiguous
+
+workload:
+  batch_size: 8
+  num_batches: 20
+  warmup_batches: 3
+  prompt_tokens: 256
+  max_new_tokens: 128
+
+scenarios:
+  - {name: healthy, policy: naive}
+  - {name: naive, policy: naive, fail_gpus: [1]}
+  - {name: load_aware, policy: load_aware, fail_gpus: [1]}
+
+output:
+  dir: results

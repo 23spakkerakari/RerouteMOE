@@ -10,6 +10,7 @@ from __future__ import annotations
 import time
 
 import torch
+from transformers import DynamicCache
 
 
 def sync() -> None:
@@ -23,7 +24,7 @@ def generate(model, rt, ids: torch.Tensor, mask: torch.Tensor, max_new_tokens: i
     """Returns (tokens [B, max_new_tokens] on CPU, stamps): stamps[i] is the time
     in seconds from request start until token i was available."""
     ids, mask = ids.to(rt.home), mask.to(rt.home)
-    stamps, toks, past, inp = [], [], None, ids
+    stamps, toks, past, inp = [], [], DynamicCache(), ids
     sync()
     t0 = time.perf_counter()
     for _ in range(max_new_tokens):
