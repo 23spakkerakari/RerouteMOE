@@ -6,6 +6,8 @@ the whole pipeline (placement, failures, rerouting, metrics) be tested locally.
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
+
 import torch
 
 from .monitor import GpuMonitor
@@ -108,6 +110,17 @@ class Runtime:
         self.failed = [False] * self.num_experts
         self.failed_gpus.clear()
         self._refresh()
+
+    @contextmanager
+    def healthy(self):
+        """Temporarily clear every failure (for failure-free reference outputs)."""
+        failed, gpus = list(self.failed), set(self.failed_gpus)
+        self.recover_all()
+        try:
+            yield
+        finally:
+            self.failed, self.failed_gpus = failed, gpus
+            self._refresh()
 
     def _refresh(self) -> None:
         self.n_healthy = self.failed.count(False)

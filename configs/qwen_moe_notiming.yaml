@@ -1,0 +1,40 @@
+# Diagnostic: where does the ~100 ms per output token go?
+# Same model, placement and workload as qwen_moe.yaml, but with the per-GPU CUDA
+# event timing switched off. Compare TPOT with the same two scenarios of a
+# qwen_moe.yaml run: a sharp drop means the timing waits were the overhead.
+#
+# With timing off, the recorded compute numbers are launch times and mean
+# nothing: ignore "comp imb", compute_share and busy_ms in this run's output.
+# w_busy is 0 so those numbers never reach the load signal.
+model:
+  name: Qwen/Qwen1.5-MoE-A2.7B
+  dtype: bfloat16
+
+placement:
+  num_gpus: 4
+  backbone_gpu: 0
+  strategy: contiguous
+
+routing:
+  w_tokens: 1.0
+  w_busy: 0.0
+
+monitor:
+  time_compute: false
+  nvml: true
+  nvml_interval_s: 0.5
+
+workload:
+  batch_size: 8
+  num_batches: 20
+  warmup_batches: 3
+  prompt_tokens: 256
+  max_new_tokens: 128
+  seed: 0
+
+scenarios:
+  - { name: healthy, policy: naive }
+  - { name: naive, policy: naive, fail_gpus: [1] }
+
+output:
+  dir: results

@@ -6,39 +6,44 @@ model:
 
 placement:
   num_gpus: 4
-  backbone_gpu: 0          # attention, router, shared expert, embeddings
-  strategy: contiguous     # contiguous | round_robin  (expert -> GPU)
+  backbone_gpu: 0 # attention, router, shared expert, embeddings
+  strategy: contiguous # contiguous | round_robin  (expert -> GPU)
 
-routing:                   # load_aware knobs; ignored by naive
-  ema_beta: 0.9            # smoothing of per-GPU traffic/compute across forward passes
-  w_tokens: 0.5            # weight of traffic (token assignments) in the load signal
-  w_busy: 0.5              # weight of compute (expert execution time) in the load signal
-  lam: 1.0                 # logit penalty per unit of load above the alive-GPU mean
-  exclude_hot: true        # never reroute onto a GPU above the hot threshold (unless no choice)
-  hot_threshold: 0.25      # hot == load > 1.25x the alive-GPU mean
-  inbatch_weight: 0.5      # how much the current batch's own traffic counts vs the EMA
+routing: # routing knobs that I'm wiring to just load-aware
+  ema_beta: 0.9 # smoothing of per-GPU traffic/compute across forward passes,
+  w_tokens: 0.5 # weight of traffic (token assignments) in the load signal
+  w_busy: 0.5 # weight of compute (expert execution time) in the load signal
+  lam: 1.0 # logit penalty per unit of load above the alive-GPU mean
+  exclude_hot: true # never reroute onto a GPU above the hot threshold (unless no choice)
+  hot_threshold: 0.25 # hot == load > 1.25x the alive-GPU mean
+  inbatch_weight: 0.5 # how much the current batch's own traffic counts vs the EMA
 
 monitor:
-  time_compute: true       # CUDA-event timing of expert execution per GPU
-  nvml: true               # background util/memory/power sampling -> nvml.csv
+  time_compute: true # CUDA-event timing of expert execution per GPU
+  nvml: true # background util/memory/power sampling -> nvml.csv
   nvml_interval_s: 0.5
 
 workload:
   batch_size: 8
   num_batches: 20
   warmup_batches: 3
-  prompt_tokens: 256       # prompts are truncated to this many tokens
+  prompt_tokens: 256 # prompts are truncated to this many tokens
   max_new_tokens: 128
   seed: 0
   # prompts_file: data/prompts.txt   # one prompt per line; default is a built-in set
 
 scenarios:
-  - {name: healthy, policy: naive}
-  - {name: naive, policy: naive, fail_gpus: [1]}
-  - {name: load_aware, policy: load_aware, fail_gpus: [1]}
+  - { name: healthy, policy: naive }
+  - { name: naive, policy: naive, fail_gpus: [1] }
+  - { name: load_aware, policy: load_aware, fail_gpus: [1] }
   # Failure injected part-way through the measured run (before batch 10):
-  - {name: midrun_naive, policy: naive, fail_gpus: [1], fail_at_batch: 10}
-  - {name: midrun_load_aware, policy: load_aware, fail_gpus: [1], fail_at_batch: 10}
+  - { name: midrun_naive, policy: naive, fail_gpus: [1], fail_at_batch: 10 }
+  - {
+      name: midrun_load_aware,
+      policy: load_aware,
+      fail_gpus: [1],
+      fail_at_batch: 10,
+    }
 
 output:
   dir: results

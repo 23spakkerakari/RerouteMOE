@@ -7,6 +7,7 @@ import torch
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from bench.engine import generate  # noqa: E402
+from bench.quality import teacher_forced_quality  # noqa: E402
 from model.loader import build_tiny  # noqa: E402
 from model.moe_block import wrap_model  # noqa: E402
 from model.policies import route  # noqa: E402
@@ -100,3 +101,18 @@ def test_generation_under_failure_and_recovery():
     rt.recover_all()
     again, _ = generate(model, rt, ids, mask, 6)
     assert torch.equal(healthy, again)
+
+
+def test_teacher_forced_quality():
+    model = build_tiny()
+    rt = wrap_model(model, PLACEMENT, ROUTING, MONITOR)
+    batches = [(torch.randint(0, 1000, (3, 12)), torch.ones(3, 12, dtype=torch.long)) for _ in range(2)]
+    reference = [generate(model, rt, ids, mask, 6)[0] for ids, mask in batches]
+    same = teacher_forced_quality(model, rt, batches, reference)  # no failure: identical distributions
+    assert same["top1_agreement"] == 1.0 and same["reference_self_match"] == 1.0
+    assert abs(same["kl_nats"]["mean"]) < 1e-6
+    rt.fail_gpus([1])
+    q = teacher_forced_quality(model, rt, batches, reference)
+    assert q["kl_nats"]["mean"] > 1e-6 and 0.0 <= q["top1_agreement"] <= 1.0
+    assert q["reference_self_match"] == 1.0  # the reference pass ran without the failure
+    assert rt.failed_gpus == {1} and rt.any_failed  # failure state restored afterwards

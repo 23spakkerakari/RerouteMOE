@@ -145,3 +145,156 @@ Each one is: what was chosen, what it buys, what it costs.
   policies.
 - The multi-GPU paths (CUDA event timing, cross-device copies, NVML logging)
   have never executed. Treat the first job as a test of the code, not as data.
+
+## 2026-12-03: first Perlmutter run and what is left to benchmark
+
+State at this entry: commit `af90b66`. Setup on Perlmutter is done (venv and
+model in `$SCRATCH`). Job `62538607` (`first-run`, account `m4999`, 1 node,
+4x A100) is submitted and was still pending on priority when this was written.
+No GPU results yet.
+
+### What the first run tests
+
+`configs/qwen_moe.yaml`: Qwen1.5-MoE-A2.7B, 15 experts per GPU, the same 160
+requests (20 batches of 8, 128 new tokens each) replayed under five scenarios.
+
+| scenario | policy | failure | what it tells us |
+| --- | --- | --- | --- |
+| `healthy` | naive | none | baseline, and the reference outputs for token match |
+| `naive` | naive | GPU 1 dead from the start | cost of "next best expert, wherever it lives" |
+| `load_aware` | load-aware | GPU 1 dead from the start | whether avoiding busy GPUs reduces pile-up |
+| `midrun_naive` | naive | GPU 1 dies before batch 10 | before/after timeline around a failure |
+| `midrun_load_aware` | load-aware | GPU 1 dies before batch 10 | same timeline with load-aware routing |
+
+Recorded per scenario: TTFT, TPOT, latency, throughput, traffic and compute
+imbalance over the surviving GPUs, rerouted fraction, token match vs healthy.
+
+### Context
+
+- Motivation is ReviveMoE (arXiv 2602.21140), whose last fallback is to
+  tolerate expert loss and let tokens go to other experts. This measures what
+  that fallback costs.
+- The failure is simulated in the router (tradeoff 1 in the previous entry),
+  so this is the steady cost of rerouting, not detection or recovery time.
+- This run is a test of the code, not data: the multi-GPU paths have never
+  executed. Sanity checks: `healthy` should show rerouted = 0 and token
+  match = 1.0; failure scenarios should show rerouted > 0 and no traffic on
+  GPU 1. Then the two checks from the previous entry (GPU 0 looking cheap,
+  TPOT not moving between policies).
+- Results are only written after the last scenario, so a job that hits its
+  time limit saves nothing.
+
+### Left to benchmark
+
+Everything here is supported by the code but not yet in any config.
+
+1. A clean Qwen run for real numbers once the first run checks out, repeated
+   to see run-to-run noise.
+2. Mixtral-8x7B (`configs/mixtral.yaml`): one GPU is 2 of 8 experts, a much
+   harsher failure. Gated on the Hub (accept the licence, log in), and the
+   config has no mid-run scenarios yet.
+3. `load_aware` knob sweeps: `lam`, `hot_threshold`, `exclude_hot`,
+   `inbatch_weight`, the `w_tokens` / `w_busy` blend. Per-scenario `routing`
+   overrides make this config-only.
+4. Which GPU fails and how many: only GPU 1 is ever failed. Try GPU 2 or 3,
+   two GPUs at once, and single experts via `fail_experts`.
+5. Placement: `round_robin` vs the current `contiguous`.
+6. Monitoring overhead: a run with `time_compute: false` (and `w_busy: 0`,
+   see tradeoff 4).
+7. Workload shape: other batch sizes, longer prompts (the built-in ones are
+   far below the 256-token cap, so prefill is light), a real prompt file.
+
+Limits that are part of the design rather than left to run: no request
+arrivals or queueing, and token match is the only quality measure.
+
+## 2026-12-03 (later): trial result and four changes
+
+State at this entry: changes below are in the working tree, not committed.
+7/7 tests pass on CPU and the `tiny.yaml` smoke run completes. None of the new
+code or configs has run on a GPU yet.
+
+### What prompted this
+
+The interactive `trial` run (`healthy` and `naive` only) worked end to end.
+Full numbers and notes are in `results.md`. The short version:
+
+- Losing GPU 1 changed TPOT from 100.2 ms to 100.9 ms. No visible cost.
+- 100 ms per token for 8 requests looks like overhead, not expert compute.
+- Naive rerouting left the survivors balanced (traffic imbalance 1.004), so
+  `load_aware` has nothing to correct.
+- Token match fell to 0.030, which says nothing about quality.
+
+So the benchmark, as configured, cannot see the effect it is meant to measure.
+The four changes below are aimed at that.
+
+### 1. Timing-overhead diagnostic (`configs/qwen_moe_notiming.yaml`)
+
+- Same as `qwen_moe.yaml` but `time_compute: false`, with `w_busy: 0` and
+  `w_tokens: 1` so the meaningless compute numbers never reach the load signal
+  (tradeoff 4). Scenarios: `healthy` and `naive`, to match `trial`.
+- A separate config because `time_compute` is read once when the model is
+  wrapped; it cannot be switched per scenario.
+- How to read it: compare TPOT with `trial`. A sharp drop means the 96 timing
+  waits per token (24 layers x 4 GPUs) were the overhead. No change means the
+  time is in the per-expert loop or the cross-GPU copies.
+- Ignore `comp imb`, `compute_share` and `busy_ms` in this run's output.
+
+### 2. Heavier workload (`configs/qwen_moe_heavy.yaml`)
+
+- `batch_size: 64` (was 8), prompts from `data/prompts_long.txt`, all five
+  scenarios, 10 measured batches, mid-run failure before batch 5.
+- The prompt file is written by `scripts/make_prompts.py`: 8 instruction
+  styles x the same 16 topics = 128 prompts. Each is an instruction, a
+  paragraph of background notes on the topic and a fixed list of
+  requirements. 253 to 305 Qwen tokens each (measured with the tokenizer).
+- `prompt_tokens: 512` so nothing is truncated. A batch is 64 x 305 tokens
+  after padding, so prefill sends about 78,000 assignments through the
+  experts instead of a few hundred.
+- Costs: only two distinct batches, which alternate, so batch-to-batch spread
+  is mostly timing noise. All prompts share the requirements text. Runtime
+  and GPU 0 memory at this size are unmeasured.
+
+### 3. Results are written after every scenario (`run_experiment.py`)
+
+- `summary.json` and `batches.csv` are rewritten each time a scenario
+  finishes, through a temporary file that then replaces the old one.
+- Buys: a timeout or crash in scenario five keeps the first four.
+- The comparison table is still only printed at the end.
+
+### 4. Teacher-forced quality measure (`bench/quality.py`)
+
+- After a failure scenario, with the failure still active, the model is fed
+  each prompt plus the healthy run's generated tokens in one forward pass.
+  The same input is then run with failures cleared (new `Runtime.healthy()`
+  context manager), and the two next-token distributions are compared at
+  every generated position.
+- Reported per scenario as `quality_vs_healthy` in `summary.json`:
+  - `top1_agreement`: positions where both models pick the same next token.
+  - `kl_nats`: KL(healthy || failed), mean and percentiles.
+  - `reference_self_match`: positions where the healthy model, teacher-forced,
+    reproduces its own generated token. Should be about 1.0; anything lower
+    is numerical noise and sets the floor for the other two.
+- The table gains `top1 agree` and `kl mean` columns. Token match is kept.
+- Buys: every position is scored on the same prefix, so one early divergence
+  no longer wipes out the rest.
+- Costs: two extra forward passes per 8 requests per failure scenario (small
+  next to 128 decode steps). Under `load_aware` the routing in these passes
+  uses the load estimate frozen at the end of the scenario and sees the whole
+  sequence at once, so it is close to, but not the same as, the routing during
+  decoding. It still says how different the distributions are, not whether
+  the text is good.
+- The healthy reference is recomputed per scenario rather than cached:
+  full-vocabulary log-probabilities for every position would be about 12 GB
+  for the standard workload.
+
+### To run on Perlmutter
+
+```
+python run_experiment.py --config configs/qwen_moe_notiming.yaml --name notiming
+python run_experiment.py --config configs/qwen_moe_heavy.yaml --name heavy-trial --scenarios healthy naive
+```
+
+Both interactively first. For the full heavy run as a batch job, raise the
+time limit (`sbatch -t 02:00:00 ...`) until its runtime is known. Job
+`62538607` was submitted before these changes; if it starts from this
+checkout after a pull it will pick them up.

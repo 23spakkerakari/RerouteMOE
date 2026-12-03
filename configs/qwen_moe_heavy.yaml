@@ -1,0 +1,39 @@
+# Heavier workload, so that expert computation is a real share of each step:
+# 64 requests per batch and prompts of a few hundred tokens (qwen_moe.yaml uses
+# 8 requests and one-line prompts, where each expert sees a handful of tokens).
+#
+# The prompt file holds 128 prompts, so the run alternates between two distinct
+# batches. Regenerate it with: python scripts/make_prompts.py
+model:
+  name: Qwen/Qwen1.5-MoE-A2.7B
+  dtype: bfloat16
+
+placement:
+  num_gpus: 4
+  backbone_gpu: 0
+  strategy: contiguous
+
+monitor:
+  time_compute: true
+  nvml: true
+  nvml_interval_s: 0.5
+
+workload:
+  batch_size: 64
+  num_batches: 10
+  warmup_batches: 2
+  prompt_tokens: 512 # above the longest prompt, so nothing is truncated
+  max_new_tokens: 128
+  seed: 0
+  prompts_file: data/prompts_long.txt
+
+scenarios:
+  - { name: healthy, policy: naive }
+  - { name: naive, policy: naive, fail_gpus: [1] }
+  - { name: load_aware, policy: load_aware, fail_gpus: [1] }
+  # Failure injected part-way through the measured run (before batch 5):
+  - { name: midrun_naive, policy: naive, fail_gpus: [1], fail_at_batch: 5 }
+  - { name: midrun_load_aware, policy: load_aware, fail_gpus: [1], fail_at_batch: 5 }
+
+output:
+  dir: results

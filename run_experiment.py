@@ -20,6 +20,7 @@ import yaml
 
 from bench.engine import generate
 from bench.metrics import batch_record, diff_totals, gpu_summary, summarize
+from bench.quality import teacher_forced_quality
 from bench.workload import build_batches
 from model import load_model
 from model.monitor import NvmlSampler
@@ -103,8 +104,25 @@ def token_match(outputs, reference) -> float:
     return same / sum(a.numel() for a in outputs)
 
 
+def write_results(out_dir: str, cfg: dict, rt, summaries: dict, records: list[dict]) -> None:
+    """Called after every scenario, so a timeout or crash keeps the finished ones.
+    Each file is replaced in one step, so a kill mid-write cannot truncate it."""
+    tmp = os.path.join(out_dir, "summary.json.tmp")
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump({"config": cfg, "expert_gpu": rt.expert_gpu, "scenarios": summaries}, f, indent=2)
+    os.replace(tmp, os.path.join(out_dir, "summary.json"))
+    tmp = os.path.join(out_dir, "batches.csv.tmp")
+    with open(tmp, "w", newline="", encoding="utf-8") as f:
+        fields = ["scenario", "batch", "batch_size", "failed", "ttft_ms", "tpot_ms", "latency_ms", "out_tokens", "tokens_per_s"]
+        w = csv.DictWriter(f, fieldnames=fields, extrasaction="ignore")
+        w.writeheader()
+        w.writerows(records)
+    os.replace(tmp, os.path.join(out_dir, "batches.csv"))
+
+
 def print_table(summaries: dict) -> None:
     nan = float("nan")
+    quality = lambda s: s.get("quality_vs_healthy") or {}  # noqa: E731
     cols = [
         ("ttft p50", lambda s: s["overall"]["ttft_ms"]["p50"]), ("ttft p99", lambda s: s["overall"]["ttft_ms"]["p99"]),
         ("tpot mean", lambda s: s["overall"]["tpot_ms"]["mean"]), ("itl p99", lambda s: s["overall"]["itl_ms"].get("p99", nan)),
@@ -112,6 +130,8 @@ def print_table(summaries: dict) -> None:
         ("tok/s", lambda s: s["overall"]["throughput_tok_s"]),
         ("traf imb", lambda s: s["gpus"]["traffic_imbalance"]), ("comp imb", lambda s: s["gpus"]["compute_imbalance"]),
         ("rerouted", lambda s: s["gpus"]["rerouted_frac"]), ("tok match", lambda s: s.get("token_match_vs_healthy", nan)),
+        ("top1 agree", lambda s: quality(s).get("top1_agreement", nan)),
+        ("kl mean", lambda s: quality(s).get("kl_nats", {}).get("mean", nan)),
     ]
     print("\n" + f"{'scenario':<20}" + "".join(f"{c:>11}" for c, _ in cols) + "   (times in ms)")
     for name, s in summaries.items():
@@ -153,19 +173,15 @@ def main() -> None:
                 reference = outputs
             if reference is not None:
                 summary["token_match_vs_healthy"] = token_match(outputs, reference)
+                if summary["failed_experts"]:  # the scenario's failures are still active here
+                    summary["quality_vs_healthy"] = teacher_forced_quality(model, rt, batches, reference)
             summaries[sc["name"]] = summary
             all_records += records
+            write_results(out_dir, cfg, rt, summaries, all_records)
     finally:
         if nvml:
             nvml.stop()
 
-    with open(os.path.join(out_dir, "summary.json"), "w", encoding="utf-8") as f:
-        json.dump({"config": cfg, "expert_gpu": rt.expert_gpu, "scenarios": summaries}, f, indent=2)
-    with open(os.path.join(out_dir, "batches.csv"), "w", newline="", encoding="utf-8") as f:
-        fields = ["scenario", "batch", "batch_size", "failed", "ttft_ms", "tpot_ms", "latency_ms", "out_tokens", "tokens_per_s"]
-        w = csv.DictWriter(f, fieldnames=fields, extrasaction="ignore")
-        w.writeheader()
-        w.writerows(all_records)
     print_table(summaries)
     print(f"\n[run] results written to {out_dir}")
 

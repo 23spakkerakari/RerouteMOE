@@ -23,8 +23,12 @@ lives on `backbone_gpu` and is never failed.
 model/    runtime.py (placement, failure state)  monitor.py (per-GPU traffic/compute, NVML)
           policies.py (naive / load_aware)       moe_block.py (multi-GPU MoE block)  loader.py
 bench/    engine.py (timed greedy decoding)  workload.py (request batches)  metrics.py
+          quality.py (teacher-forced comparison with the healthy model)
 configs/  tiny.yaml (CPU smoke test)  qwen_moe.yaml  mixtral.yaml
-scripts/  setup_perlmutter.sh  perlmutter.sbatch  gpu_test.py
+          qwen_moe_notiming.yaml (timing-overhead diagnostic)
+          qwen_moe_heavy.yaml (batch 64, long prompts)
+data/     prompts_long.txt (128 prompts of 253-305 tokens)
+scripts/  setup_perlmutter.sh  perlmutter.sbatch  gpu_test.py  make_prompts.py
 run_experiment.py
 ```
 
@@ -50,6 +54,8 @@ sbatch -A <your_account> scripts/perlmutter.sbatch configs/qwen_moe.yaml
 
 `results/<name>/summary.json` (per scenario), `batches.csv` (per batch, for
 time series around a mid-run failure) and `nvml.csv` (GPU util/memory/power).
+The first two are rewritten after every scenario, so a job that times out
+keeps the scenarios it finished.
 
 | metric | meaning |
 | --- | --- |
@@ -60,7 +66,9 @@ time series around a mid-run failure) and `nvml.csv` (GPU util/memory/power).
 | throughput | output tokens (and requests) per second of wall time |
 | traffic / compute imbalance | max / mean over surviving GPUs of token assignments / expert execution time; 1.0 is even |
 | rerouted | fraction of (token, expert) assignments that went to a replacement expert |
-| token match | fraction of generated tokens identical to the failure-free run |
+| token match | fraction of generated tokens identical to the failure-free run; one early difference changes everything after it |
+| top-1 agreement | the failed model is fed the healthy run's tokens; fraction of positions where it picks the same next token as the healthy model |
+| KL | KL(healthy \|\| failed) of the next-token distributions at those positions, in nats |
 
 Requests are served in closed-loop batches: each batch is decoded greedily for
 exactly `max_new_tokens` tokens, so every scenario does the same amount of work
