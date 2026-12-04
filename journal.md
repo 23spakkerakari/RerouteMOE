@@ -298,3 +298,38 @@ Both interactively first. For the full heavy run as a batch job, raise the
 time limit (`sbatch -t 02:00:00 ...`) until its runtime is known. Job
 `62538607` was submitted before these changes; if it starts from this
 checkout after a pull it will pick them up.
+
+## 2026-12-03 (evening): two more diagnostics
+
+State: in the working tree, not committed. 7/7 tests pass; both additions
+smoke-tested on CPU with the tiny model, neither run on a GPU.
+
+`notiming` and `heavy-trial` have run (see `results.md`). Timing accounts for
+only 11 to 14 ms per token, and at batch 64 decoding is 18% faster with a GPU
+dead, because the failure removes a quarter of the per-expert calls. The
+overhead is somewhere in the multi-GPU block; these two find out where.
+
+**`configs/qwen_moe_onegpu.yaml`**
+- All 60 experts and the backbone on one GPU (`num_gpus: 1`), timing off,
+  otherwise identical to `qwen_moe_notiming.yaml`.
+- The failure is `fail_experts: [15..29]`, the experts GPU 1 hosts in the
+  4-GPU placement, so the routing matches the other configs' `naive`.
+- Reading: TPOT about equal to `notiming` means the expert loop is the cost;
+  a large drop means the cross-GPU copies are.
+
+**`scripts/baseline_stock.py`**
+- Loads the stock Hugging Face model unwrapped on one GPU
+  (`load_model(cfg, wrap=False)`, new option) and times it with the same
+  workload and decode loop. Writes `results/<name>/summary.json`.
+- Reading: the gap between this and the wrapped `healthy` scenario is the
+  cost of the wrapper.
+- Limit: the stock block also loops over experts one at a time, so this is
+  not a floor for what a batched implementation could reach.
+
+```
+python run_experiment.py --config configs/qwen_moe_onegpu.yaml --name onegpu
+python scripts/baseline_stock.py --config configs/qwen_moe.yaml --name stock
+```
+
+Both need the whole model (~29 GB) on one 40 GB GPU. That should fit at
+batch 8 but has not been tried.

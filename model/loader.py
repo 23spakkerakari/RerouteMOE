@@ -5,6 +5,7 @@ from transformers import Qwen2MoeConfig, Qwen2MoeForCausalLM
 
 
 from .moe_block import wrap_model
+from .runtime import resolve_device
 
 _DTYPES = {"float32": torch.float32, "float16": torch.float16, "bfloat16": torch.bfloat16}
 TINY = "tiny-random"
@@ -24,9 +25,11 @@ def build_tiny(seed: int = 0):
     return Qwen2MoeForCausalLM(cfg).eval()
 
 
-def load_model(cfg: dict):
+def load_model(cfg: dict, wrap: bool = True):
     """Load tokenizer + model, distribute experts over GPUs. Returns (tok, model, rt).
     tok is None for the tiny random model (the workload then uses random token ids).
+    wrap=False leaves the stock Hugging Face model whole on the backbone GPU and
+    returns rt=None (used by scripts/baseline_stock.py).
 
     Weights are first materialised in host RAM and then moved module by module,
     so no single GPU ever has to hold the whole model (Mixtral-8x7B needs ~95 GB
@@ -45,6 +48,9 @@ def load_model(cfg: dict):
         tok = AutoTokenizer.from_pretrained(name)
         model = AutoModelForCausalLM.from_pretrained(name, torch_dtype=dtype, low_cpu_mem_usage=True)
         model.eval()
+    if not wrap:
+        model.to(resolve_device(int(cfg["placement"].get("backbone_gpu", 0))))
+        return tok, model, None
     rt = wrap_model(model, cfg["placement"], cfg["routing"], cfg["monitor"])
     print(f"[load] {name}: {rt.num_experts} experts/layer, top-{rt.top_k}, backbone on {rt.home}")
     for g, dev, experts in rt.groups:

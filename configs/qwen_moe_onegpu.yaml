@@ -1,0 +1,43 @@
+# Diagnostic: is the per-token overhead in the expert loop or in the cross-GPU
+# copies? All 60 experts and the backbone sit on one GPU, so the expert loop is
+# unchanged but nothing leaves the device. Otherwise identical to
+# qwen_moe_notiming.yaml (timing off), so compare TPOT with that run:
+# about the same means the loop is the cost, a large drop means the copies are.
+#
+# The "failure" removes experts 15..29, the ones GPU 1 hosts in the 4-GPU
+# placement, so routing is the same as in the other configs' naive scenario.
+# Needs the whole model on one GPU (~29 GB in bfloat16 on a 40 GB A100).
+# Imbalance columns are trivially 1.0 here and "comp imb" means nothing.
+model:
+  name: Qwen/Qwen1.5-MoE-A2.7B
+  dtype: bfloat16
+
+placement:
+  num_gpus: 1
+  backbone_gpu: 0
+
+routing:
+  w_tokens: 1.0
+  w_busy: 0.0
+
+monitor:
+  time_compute: false
+  nvml: true
+  nvml_interval_s: 0.5
+
+workload:
+  batch_size: 8
+  num_batches: 20
+  warmup_batches: 3
+  prompt_tokens: 256
+  max_new_tokens: 128
+  seed: 0
+
+scenarios:
+  - { name: healthy, policy: naive }
+  - name: naive
+    policy: naive
+    fail_experts: [15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29]
+
+output:
+  dir: results
