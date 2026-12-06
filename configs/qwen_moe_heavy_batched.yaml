@@ -1,0 +1,38 @@
+# qwen_moe_heavy.yaml (batch 64, long prompts, timing on) with batched expert
+# execution (placement.batch_experts). Compare with the heavy-trial run:
+# TPOT 173.7 ms healthy, 142.1 ms naive. If the per-expert loop was the cost,
+# TPOT should drop and the failure should no longer make decoding faster.
+model:
+  name: Qwen/Qwen1.5-MoE-A2.7B
+  dtype: bfloat16
+
+placement:
+  num_gpus: 4
+  backbone_gpu: 0
+  strategy: contiguous
+  batch_experts: true
+
+monitor:
+  time_compute: true
+  nvml: true
+  nvml_interval_s: 0.5
+
+workload:
+  batch_size: 64
+  num_batches: 10
+  warmup_batches: 2
+  prompt_tokens: 512 # above the longest prompt, so nothing is truncated
+  max_new_tokens: 128
+  seed: 0
+  prompts_file: data/prompts_long.txt
+
+scenarios:
+  - { name: healthy, policy: naive }
+  - { name: naive, policy: naive, fail_gpus: [1] }
+  - { name: load_aware, policy: load_aware, fail_gpus: [1] }
+  # Failure injected part-way through the measured run (before batch 5):
+  - { name: midrun_naive, policy: naive, fail_gpus: [1], fail_at_batch: 5 }
+  - { name: midrun_load_aware, policy: load_aware, fail_gpus: [1], fail_at_batch: 5 }
+
+output:
+  dir: results

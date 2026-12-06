@@ -27,7 +27,8 @@ from model.monitor import NvmlSampler
 
 DEFAULTS = {
     "model": {"name": "Qwen/Qwen1.5-MoE-A2.7B", "dtype": "bfloat16"},
-    "placement": {"num_gpus": 4, "backbone_gpu": 0, "expert_gpus": None, "strategy": "contiguous"},
+    "placement": {"num_gpus": 4, "backbone_gpu": 0, "expert_gpus": None, "strategy": "contiguous",
+                  "batch_experts": False},
     "routing": {
         "policy": "naive", "ema_beta": 0.9, "w_tokens": 0.5, "w_busy": 0.5,
         "lam": 1.0, "exclude_hot": True, "hot_threshold": 0.25, "inbatch_weight": 0.5,

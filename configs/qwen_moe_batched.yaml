@@ -1,0 +1,39 @@
+# Batched expert execution at the standard workload: each GPU's experts run as
+# three batched matmuls instead of one module call per expert
+# (placement.batch_experts). Otherwise identical to qwen_moe_notiming.yaml
+# (timing off), so compare TPOT with that run (89.3 ms healthy, 87.2 ms naive).
+#
+# With timing off, ignore "comp imb", compute_share and busy_ms.
+model:
+  name: Qwen/Qwen1.5-MoE-A2.7B
+  dtype: bfloat16
+
+placement:
+  num_gpus: 4
+  backbone_gpu: 0
+  strategy: contiguous
+  batch_experts: true
+
+routing:
+  w_tokens: 1.0
+  w_busy: 0.0
+
+monitor:
+  time_compute: false
+  nvml: true
+  nvml_interval_s: 0.5
+
+workload:
+  batch_size: 8
+  num_batches: 20
+  warmup_batches: 3
+  prompt_tokens: 256
+  max_new_tokens: 128
+  seed: 0
+
+scenarios:
+  - { name: healthy, policy: naive }
+  - { name: naive, policy: naive, fail_gpus: [1] }
+
+output:
+  dir: results

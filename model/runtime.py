@@ -62,6 +62,7 @@ class Runtime:
         self.expert_gpu_t = torch.tensor(self.expert_gpu, device=self.home)
 
         self.time_compute = bool(monitor.get("time_compute", True))
+        self.batch_experts = bool(placement.get("batch_experts", False))
         self.monitor = GpuMonitor(self.num_gpus)
         self.failed = [False] * num_experts
         self.failed_gpus: set[int] = set()

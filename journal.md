@@ -333,3 +333,59 @@ python scripts/baseline_stock.py --config configs/qwen_moe.yaml --name stock
 
 Both need the whole model (~29 GB) on one 40 GB GPU. That should fit at
 batch 8 but has not been tried.
+
+## 2026-12-06: batched expert execution (opt-in)
+
+State: in the working tree, not committed. 8/8 tests pass on CPU and the tiny
+smoke run gives the same routing and quality numbers with the flag on and off.
+Not run on a GPU. `onegpu` and `stock` from the previous entry have still not
+been run, so this was written before knowing whether the loop or the copies
+are the cost. It is off by default for that reason.
+
+**`placement.batch_experts: true`** (`model/moe_block.py`)
+- Each GPU's expert weights are stacked into three tensors (gate, up, down),
+  one row per expert. A layer's work on a GPU becomes three batched matmuls
+  instead of one module call per expert.
+- Tokens arrive sorted by expert. Each active expert's slice is padded to the
+  longest slice, and experts with no tokens are left out of the batch.
+- The stacks replace the expert modules, so weights are stored once.
+- Routing, weights, monitoring and the dispatch to GPUs are unchanged. Only
+  what happens on a GPU after its tokens arrive differs.
+- Supports the Qwen-MoE and Mixtral expert layouts (no biases).
+
+Costs and unknowns:
+- Padding wastes work when routing is skewed. If the padded batch is more
+  than 4x the real rows and above 4096 rows, the block falls back to a loop
+  over slices of the stacks. So prefill may run either path; decode at these
+  batch sizes always runs the batched one.
+- When some experts are idle (batch 8 decode: about 6 of 15 per GPU are
+  active), the active experts' weights are copied out of the stack every
+  layer, about 17 MB per expert. Whether that copy costs more than the loop
+  it replaces is unmeasured.
+- bfloat16 `bmm` on CUDA has not been exercised by this code.
+- Results differ from the loop by floating-point rounding (1e-5 in float32 on
+  the tiny model), so token-level outputs need not match earlier runs exactly.
+
+Configs: `qwen_moe_batched.yaml` (= `notiming` + the flag) and
+`qwen_moe_heavy_batched.yaml` (= `heavy` + the flag).
+
+### To run on Perlmutter, in this order
+
+```
+python run_experiment.py --config configs/qwen_moe_onegpu.yaml --name onegpu
+python scripts/baseline_stock.py --config configs/qwen_moe.yaml --name stock
+python run_experiment.py --config configs/qwen_moe_batched.yaml --name batched
+python run_experiment.py --config configs/qwen_moe_heavy_batched.yaml --name heavy-batched --scenarios healthy naive
+```
+
+How to read them:
+
+| run | compare with | reading |
+| --- | --- | --- |
+| `onegpu` | `notiming` (89.3 / 87.2 ms TPOT) | about equal: the loop is the cost. Large drop: the copies are. |
+| `stock` | `onegpu` healthy | the gap is the wrapper's own cost on one GPU |
+| `batched` | `notiming` | drop in TPOT = what the per-expert calls cost at batch 8 |
+| `heavy-batched` | `heavy-trial` (173.7 / 142.1 ms TPOT) | the model in `results.md` predicts roughly 126 ms of the 174 scales with expert calls. Also check that a dead GPU no longer makes decoding faster. |
+
+If `heavy-batched` behaves, the full five-scenario heavy run with batching is
+the first one where `load_aware` can be judged on latency.

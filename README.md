@@ -28,6 +28,7 @@ configs/  tiny.yaml (CPU smoke test)  qwen_moe.yaml  mixtral.yaml
           qwen_moe_notiming.yaml (timing-overhead diagnostic)
           qwen_moe_onegpu.yaml (all experts on one GPU: loop vs copy cost)
           qwen_moe_heavy.yaml (batch 64, long prompts)
+          qwen_moe_batched.yaml, qwen_moe_heavy_batched.yaml (batched expert execution)
 data/     prompts_long.txt (128 prompts of 253-305 tokens)
 scripts/  setup_perlmutter.sh  perlmutter.sbatch  gpu_test.py  make_prompts.py
           baseline_stock.py (stock HF model on one GPU, same decode loop)
@@ -80,3 +81,7 @@ Scenarios are defined in the config: `policy`, `fail_gpus` and/or
 `fail_experts`, optional `fail_at_batch` (inject the failure before that
 measured batch instead of from the start) and optional per-scenario `routing`
 overrides for sweeps (e.g. `routing: {lam: 2.0}`).
+
+`placement.batch_experts: true` runs each GPU's experts as three batched
+matmuls instead of one call per expert (default: off, the Hugging Face loop).
+It is fixed when the model is loaded, so it cannot change between scenarios.

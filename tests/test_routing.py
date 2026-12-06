@@ -8,6 +8,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from bench.engine import generate  # noqa: E402
 from bench.quality import teacher_forced_quality  # noqa: E402
+import model.moe_block as moe_block  # noqa: E402
 from model.loader import build_tiny  # noqa: E402
 from model.moe_block import wrap_model  # noqa: E402
 from model.policies import route  # noqa: E402
@@ -116,3 +117,32 @@ def test_teacher_forced_quality():
     assert q["kl_nats"]["mean"] > 1e-6 and 0.0 <= q["top1_agreement"] <= 1.0
     assert q["reference_self_match"] == 1.0  # the reference pass ran without the failure
     assert rt.failed_gpus == {1} and rt.any_failed  # failure state restored afterwards
+
+
+def test_batched_experts_match_the_loop(monkeypatch):
+    ref = build_tiny()
+    loop, batched = copy.deepcopy(ref), copy.deepcopy(ref)
+    rt_loop = wrap_model(loop, PLACEMENT, ROUTING, MONITOR)
+    rt_batched = wrap_model(batched, {**PLACEMENT, "batch_experts": True}, ROUTING, MONITOR)
+    ids = torch.randint(0, 1000, (3, 17))
+
+    def logits(m):
+        with torch.inference_mode():
+            return m(input_ids=ids).logits
+
+    assert torch.allclose(logits(ref), logits(batched), atol=1e-5)  # healthy: same as stock HF
+    for rt in (rt_loop, rt_batched):
+        rt.fail_gpus([1])
+    for rt in (rt_loop, rt_batched):
+        rt.monitor.reset()
+    failed = logits(loop)
+    assert not torch.allclose(logits(ref), failed, atol=1e-5)
+    assert torch.allclose(failed, logits(batched), atol=1e-5)
+    assert rt_loop.monitor.totals()["tokens"] == rt_batched.monitor.totals()["tokens"]  # same accounting
+    # one token decoded alone: most experts get no tokens (the inactive-expert path)
+    with torch.inference_mode():
+        assert torch.allclose(loop(input_ids=ids[:1, :1]).logits, batched(input_ids=ids[:1, :1]).logits, atol=1e-5)
+    # force the skewed-routing fallback, which loops over slices of the stacks
+    monkeypatch.setattr(moe_block, "PAD_LIMIT", 0.0)
+    monkeypatch.setattr(moe_block, "PAD_FREE_ROWS", 0)
+    assert torch.allclose(failed, logits(batched), atol=1e-5)
